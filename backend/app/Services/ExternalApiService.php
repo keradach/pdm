@@ -64,19 +64,39 @@ class ExternalApiService
             }
         }
 
+        $resolveIp = is_string($resolveIp) ? trim($resolveIp) : null;
+
         if (!empty($resolveIp) && $host) {
             $client->withOptions([
                 'curl' => [
-                    CURLOPT_RESOLVE => [
+                    CURLOPT_RESOLVE => array_values(array_unique([
                         "{$host}:{$port}:{$resolveIp}",
                         "{$host}:443:{$resolveIp}",
                         "{$host}:80:{$resolveIp}",
-                    ],
+                    ])),
                 ],
             ]);
         }
 
         return $client;
+    }
+
+    /**
+     * Resolve eFarmer HTTP timeout & connect timeout separately for CLI vs Web requests.
+     * Web requests stay below the organization Load Balancer (~60s) limit so PHP can
+     * return cached fallback data instead of triggering a 504 Gateway Time-out.
+     *
+     * @return array{0: int, 1: int} [timeout, connectTimeout]
+     */
+    protected function efarmerTimeouts(): array
+    {
+        $isConsole = app()->runningInConsole();
+        $timeout = $isConsole
+            ? (int) config('services.efarmer.timeout', 300)
+            : (int) config('services.efarmer.web_timeout', 45);
+        $connectTimeout = (int) config('services.efarmer.connect_timeout', 10);
+
+        return [max(5, $timeout), max(3, min($connectTimeout, $timeout))];
     }
 
     /**
@@ -330,7 +350,10 @@ class ExternalApiService
         $url = $this->efarmerBaseUrl() . '/api/disaster/subsidy';
 
         return $this->fetch($cacheKey, function () use ($filters, $url) {
-            $response = $this->buildClient($url, 60, 30)
+            [$timeout, $connectTimeout] = $this->efarmerTimeouts();
+            @set_time_limit($timeout + (app()->runningInConsole() ? 60 : 15));
+
+            $response = $this->buildClient($url, $timeout, $connectTimeout)
                 ->asJson()
                 ->post($url, $filters);
 
@@ -472,26 +495,28 @@ class ExternalApiService
      * @param string|null $areaCode รหัสจังหวัด 2 หลัก / อำเภอ 4 หลัก / ตำบล 6 หลัก
      * @param string|null $dateDisaster วันที่เกิดภัย (YYYY-MM-DD)
      */
-    public function noneProduce(string $level = 'province', ?string $areaCode = null, ?string $dateDisaster = null, bool $force = false): mixed
+    public function noneProduce(string $level = 'province', ?string $areaCode = null, ?string $dateDisaster = null, bool $force = false, ?int $timeoutOverride = null): mixed
     {
         $dateDisaster = $dateDisaster ?: now()->format('Y-m-d');
         $cacheKey = "efarmer:none-produce:{$level}:{$dateDisaster}" . ($areaCode ? ":{$areaCode}" : '');
 
         $url = $this->efarmerBaseUrl() . '/api/farmer/noneProduce';
 
-        return $this->fetch($cacheKey, function () use ($level, $areaCode, $dateDisaster, $url) {
-            $isConsole = app()->runningInConsole();
-            $defaultTimeout = $isConsole ? 300 : 180;
-            $timeout = (int) config('services.efarmer.timeout', env('EFARMER_TIMEOUT', $defaultTimeout));
+        return $this->fetch($cacheKey, function () use ($level, $areaCode, $dateDisaster, $url, $timeoutOverride) {
+            [$timeout, $connectTimeout] = $this->efarmerTimeouts();
+            if ($timeoutOverride !== null) {
+                $timeout = max(3, $timeoutOverride);
+                $connectTimeout = min($connectTimeout, $timeout);
+            }
 
-            @set_time_limit($timeout + 60);
+            @set_time_limit($timeout + (app()->runningInConsole() ? 60 : 15));
 
             $formData = ['level' => $level, 'dateDisaster' => $dateDisaster];
             if ($areaCode) {
                 $formData['areaCode'] = $areaCode;
             }
 
-            $response = $this->buildClient($url, $timeout, $timeout)
+            $response = $this->buildClient($url, $timeout, $connectTimeout)
                 ->asForm()
                 ->post($url, $formData);
 
@@ -500,7 +525,7 @@ class ExternalApiService
             }
 
             return $response->json();
-        }, 43200, $force); // แคช 4 ชั่วโมง
+        }, 43200, $force); // แคช 12 ชั่วโมง
     }
 
     // ------------------------------------------------------------------
@@ -583,10 +608,10 @@ class ExternalApiService
                 $highUnharvested = 20000;
             }
 
-            // 2. ดึงข้อมูลพื้นที่ยังไม่เก็บเกี่ยวจาก eFarmer (ถ้ามี)
+            // 2. ดึงข้อมูลพื้นที่ยังไม่เก็บเกี่ยวจาก eFarmer (ถ้ามี — จำกัดเวลาสั้นเพื่อไม่ให้หน้า Early Warning ติด 504)
             $noneProduceMap = [];
             try {
-                $npData = $this->noneProduce($normLevel, $cleanAreaCode);
+                $npData = $this->noneProduce($normLevel, $cleanAreaCode, null, false, 10);
                 $rows = is_array($npData) ? ($npData['data'] ?? $npData) : [];
                 if (is_array($rows)) {
                     foreach ($rows as $item) {

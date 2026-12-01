@@ -2,5 +2,6 @@ node_modules
 .git
 .env
 .env.production
+bootstrap/cache/*.php
 storage/logs/*
 storage/framework/cache/*

@@ -38,7 +38,9 @@ return [
     'efarmer' => [
         'base_url' => env('EFARMER_BASE_URL', 'https://efarmer.doae.go.th'),
         'resolve_ip' => env('EFARMER_RESOLVE_IP'),
-        'timeout' => env('EFARMER_TIMEOUT', 180),
+        'timeout' => env('EFARMER_TIMEOUT', 300),
+        'web_timeout' => env('EFARMER_WEB_TIMEOUT', 45),
+        'connect_timeout' => env('EFARMER_CONNECT_TIMEOUT', 10),
     ],
 
     'riskmap' => [

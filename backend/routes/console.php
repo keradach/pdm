@@ -81,11 +81,15 @@ Artisan::command('api:test-efarmer', function () {
         }
     }
 
-    $this->line("\nTesting HTTP GET to {$baseUrl}/api/farmer/noneProduce...");
+    $this->line("\nTesting HTTP POST to {$baseUrl}/api/farmer/noneProduce...");
     $startTime = microtime(true);
     try {
         $data = $service->noneProduce(force: true);
         $duration = round(microtime(true) - $startTime, 2);
+        if (is_array($data) && ($data['result'] ?? null) === 'FAILED') {
+            $this->error(" -> Failed after {$duration}s: " . ($data['message'] ?? 'Unknown error'));
+            return 1;
+        }
         $this->info(" -> Success! Status 200 OK (took {$duration}s)");
         if (is_array($data)) {
             $this->line(" -> Response keys: " . implode(', ', array_keys($data)));
@@ -93,6 +97,7 @@ Artisan::command('api:test-efarmer', function () {
     } catch (\Throwable $e) {
         $duration = round(microtime(true) - $startTime, 2);
         $this->error(" -> Failed after {$duration}s: " . $e->getMessage());
+        return 1;
     }
 })->purpose('Test DNS resolution and HTTP connectivity to efarmer.doae.go.th');
 
